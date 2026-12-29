@@ -1,5 +1,5 @@
 # Geospatial_Data_Downloader
-A simple python script to download geospatial data from the internet. These scripts are designed to download data from the following sources:
+`geodl`, a Python package and command line tool to download geospatial data from the internet. It covers the following sources:
 - DEM
   - [COPERNICUS DEM](https://panda.copernicus.eu/panda)
   - [DCM](https://download.geoservice.dlr.de/TDM30_DCM/)
@@ -15,66 +15,70 @@ A simple python script to download geospatial data from the internet. These scri
   - [GLC_FCS30](https://data.casearth.cn/en/sdo/detail/64d0950d08415d6cdb033018)
 - Satellite Imagery
   - [Google Map Tiles](https://www.google.com/maps)
-# Example usage
-## Download single-source DEM
-```python
-# using Opentopography.py
-south, north, west, east = 50, 50.1, 14.35, 14.6
-globaldem_downloader = Opentopography_downloader(dem_type='globaldem')
-#'SRTMGL1', 'SRTMGL3', 'SRTMGL1_E', 'AW3D30', 'AW3D30_E', 'SRTM15Plus', 'NASADEM', 'COP30','COP90', 'EU_DTM', 'GEDI_L3', 'GEBCOIceTopo', 'GEBCOSubIceTopo'
-globaldem_downloader.download_global_DEM(south, north, west, east, datasetName='SRTMGL1')
-```
-## Download multi-source DEM
-```python
-# using Opentopography.py
-south, north, west, east = 50, 50.1, 14.35, 14.6
-#['SRTMGL1', 'SRTMGL3', 'SRTMGL1_E', 'AW3D30', 'AW3D30_E', 'SRTM15Plus', 'NASADEM', 'COP30','COP90', 'EU_DTM', 'GEDI_L3', 'GEBCOIceTopo', 'GEBCOSubIceTopo']
-globaldem_downloader = Opentopography_downloader(dem_type='globaldem')
-globaldem_downloader.download_global_DEMs(south, north, west, east)
-```
-## Download USGS DEM
-```python
-# using Opentopography.py
-south, north, west, east = 40.234, 40.24, -105.234, -105.223
-
-Your_API_Key = 'Your_API_Key'
-usgsdem_downloader = Opentopography_downloader(dem_type='usgsdem',api_key=f'{Your_API_Key}')
-# batch download
-# ['USGS30m', 'USGS10m', 'USGS1m']
-usgsdem_downloader.download_usgs_DEMs(south, north, west, east)
-# single download
-# 'USGS30m', 'USGS10m', 'USGS1m'
-usgsdem_downloader.download_usgs_DEM(south, north, west, east, datasetName='USGS10m')
-```
-## Download GEM-15 DSM and DTM
-Version 1.1 is the default, its tiles are found through the [STAC catalog](https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/stac/catalog.json), no account or API key needed.
-```python
-# using GEM15.py
-south, north, west, east = -4.35, -4.30, 15.25, 15.30
-downloader = GEM15Downloader(output_dir='output')
-# only the bounding box, DSM and DTM
-downloader.download_gem15(south, north, west, east, clip=True)
-# whole 1x1 degree tiles, bare-earth model only ('dsm', 'dtm', 'dem' is an alias of 'dtm')
-downloader.download_gem15(south, north, west, east, products='dtm')
-# version 2.0.0, see the note below
-GEM15Downloader(output_dir='output', version='2.0.0').download_gem15(south, north, west, east, clip=True)
-```
-or from the command line:
+# Installation
+Python 3.9 or newer. In the folder of this project:
 ```bash
-python DEM_downloader/demo.py --source gem15 --dataset dem --clip --south -4.35 --north -4.30 --west 15.25 --east 15.30
-# add --version 2.0.0 for the new version
+pip install -e .
+```
+Some sources need more packages: `".[imagery]"` for Google satellite tiles, `".[svi]"` for street view, `".[osm]"` for road networks, or `".[all]"`.
+# Usage
+| Source | Data | Options |
+|---|---|---|
+| `copernicus` | Copernicus DEM | `resolution`: 30 or 90 |
+| `fabdem` | FABDEM v1.2, zip files of ~2 GB per 10x10 degree block | |
+| `gem15` | GEM-15 DSM and DTM | `dataset`, `clip`, `version`: 1.1 or 2.0.0 |
+| `opentopo-global` | COP30, COP90, SRTMGL1, SRTMGL3, SRTMGL1_E, AW3D30, AW3D30_E, SRTM15Plus, NASADEM, EU_DTM, GEDI_L3, GEBCOIceTopo, GEBCOSubIceTopo | `dataset`, `api_key` |
+| `opentopo-usgs` | USGS30m, USGS10m, USGS1m | `dataset`, `api_key` |
+| `dcm` | TanDEM-X DEM Change Maps | |
+| `google-tiles` | Google satellite imagery | `zoom` |
+| `osm-roads` | OpenStreetMap road network | `network_type` |
+
+The bounding box is always west, south, east, north in degrees. Files that are already in the output folder are not downloaded again, so an interrupted download can simply be repeated.
+## Command line
+```bash
+geodl list
+geodl download copernicus --bbox 15.7 -4.2 16.3 -3.5 --resolution 90 --output-dir output
+geodl run kinshasa_copernicus --config DEM_downloader/task_config.json
+```
+## Python
+```python
+import geodl
+
+paths = geodl.download('opentopo-global', (14.35, 50, 14.6, 50.1), output_dir='output', dataset='SRTMGL1')
+```
+A `geodl.DownloadError` is raised if any file failed.
+
+Street view works on points instead of a bounding box:
+```python
+from geodl.sources import google_svi
+
+paths = google_svi.download([(114.1513, 22.2824)], output_dir='output/panoramas', zoom=2)
+```
+Helpers to mosaic DEMs, unzip files and convert coordinates are in `geodl.core`, more examples in `examples`.
+## Accounts
+- OpenTopography: get a free [API key](https://opentopography.org/) and set it as `OPENTOPOGRAPHY_API_KEY`. The built-in demo key is shared by everyone and usually over its daily limit.
+- DCM: sign in at the [DLR server](https://download.geoservice.dlr.de/TDM30_DCM/), copy the `Cookie` request header from the developer tools of your browser and set it as `DCM_COOKIES`.
+## Old scripts
+The classes used to be in `DEM_downloader`, `Satellite_Imagery_downloader`, `SVI_downloader` and `Utils`. Those imports and `DEM_downloader/demo.py` still work, but new code should use `geodl`.
+## GEM-15 DSM and DTM
+Version 1.1 is the default, its tiles are found through the [STAC catalog](https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/stac/catalog.json), no account or API key needed.
+```bash
+# only the bounding box, DSM and DTM
+geodl download gem15 --bbox 15.25 -4.35 15.30 -4.30 --clip
+# whole 1x1 degree tiles, bare-earth model only (dsm, dtm, dem is an alias of dtm)
+geodl download gem15 --bbox 15.25 -4.35 15.30 -4.30 --dataset dtm
+# version 2.0.0, see the note below
+geodl download gem15 --bbox 15.25 -4.35 15.30 -4.30 --clip --version 2.0.0
 ```
 - One GeoTIFF per tile and product, in the local UTM zone. Heights are in metres, above the EGM2008 geoid (EPSG:3855) in v1.1, nodata is NaN.
 - The DSM has 5 bands: `dsm`, `dsm_percentile_5`, `dsm_percentile_50`, `dsm_percentile_95`, `dsm_std`. A whole tile is typically ~800 MB (DTM ~170 MB).
 - Not covered in v1.1: Russia, China, Mongolia, Greenland and Antarctica. Water, snow and ice are masked.
 - v2.0.0 adds 740 tiles, among others in Mongolia and Greenland (mainland China is still missing). As of 2026-12-29 it is in Google's bucket without STAC catalog or documentation, so tiles are found by listing the bucket, the vertical datum is not confirmed and files may still change. Heights differ from v1.1, do not mix the versions.
 - License: CC-BY 4.0, with the attribution "This dataset is produced by Google".
-## Download Google Map Tiles
-```python
-# using GoogleMap.py
-left, top = 14.35, 50.1
-right, bottom = 14.6, 50
-google_map_downloader.download_google_satellite(left, top, right, bottom, zoom=12, max_workers=4, merge=True)
+# Tests
+The tests need no network:
+```bash
+python -m unittest discover tests
 ```
 # Acknowledgement
 Thanks for the following sources for providing the data:

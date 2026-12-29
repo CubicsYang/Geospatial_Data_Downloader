@@ -13,11 +13,11 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path[:0] = [ROOT, os.path.join(ROOT, 'DEM_downloader')]
 
 import demo
-from Copernicus import CopernicusDEMDownloader
-from FABDEM import FABDEMDownloader
-from GEM15 import GEM15Downloader
-from Opentopography import OpenTopographyDownloader
-from Utils.download_util import DownloadError
+from geodl.core.http import DownloadError
+from geodl.sources.copernicus import CopernicusDEMDownloader
+from geodl.sources.fabdem import FABDEMDownloader
+from geodl.sources.gem15 import GEM15Downloader
+from geodl.sources.opentopography import OpenTopographyDownloader
 
 
 class CopernicusTilesTest(unittest.TestCase):
@@ -27,7 +27,7 @@ class CopernicusTilesTest(unittest.TestCase):
         self.downloader = CopernicusDEMDownloader(output_dir=tmp.name)
 
     def requested_tiles(self, method, *args):
-        with mock.patch('Utils.download_util.download_file') as download_file:
+        with mock.patch('geodl.core.http.download_file') as download_file:
             getattr(self.downloader, method)(*args)
         return sorted(call.args[0].split('_COG_10_')[1].split('_DEM')[0] for call in download_file.call_args_list)
 
@@ -47,7 +47,7 @@ class CopernicusTilesTest(unittest.TestCase):
             if 'E015' in url:
                 raise DownloadError('server error', 500)
 
-        with mock.patch('Utils.download_util.download_file', download_file):
+        with mock.patch('geodl.core.http.download_file', download_file):
             results = self.downloader.download_extent(14, 17, 50, 51)
         self.assertEqual([r.error.status_code if r.error else None for r in results], [500, None])
 
@@ -81,7 +81,7 @@ class FABDEMTest(unittest.TestCase):
     def test_each_zip_is_downloaded_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             downloader = FABDEMDownloader(output_dir=tmp)
-            with mock.patch('Utils.download_util.download_file') as download_file:
+            with mock.patch('geodl.core.http.download_file') as download_file:
                 downloader.download_fabdem(-4.2, -3.5, 15.7, 16.3)
                 downloader.download_fabdem(-4.2, -3.5, 19.5, 20.5)
         names = [os.path.basename(call.args[1]) for call in download_file.call_args_list]
@@ -97,7 +97,7 @@ class OpenTopographyTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
-        patcher = mock.patch('Utils.download_util.download_file')
+        patcher = mock.patch('geodl.core.http.download_file')
         self.download_file = patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -193,7 +193,7 @@ class GEM15Version2Test(unittest.TestCase):
             with open(part_path, 'ab' if done else 'wb') as f:
                 f.write(content[done:])
 
-        with mock.patch.object(self.downloader, '_fetch', side_effect=fetch) as fetch, mock.patch('GEM15.time.sleep'):
+        with mock.patch.object(self.downloader, '_fetch', side_effect=fetch) as fetch, mock.patch('geodl.sources.gem15.time.sleep'):
             self.downloader._download_asset(asset, path)
         self.assertEqual([call.args[2] for call in fetch.call_args_list], [3, 0])
         with open(path, 'rb') as f:

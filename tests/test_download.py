@@ -13,8 +13,8 @@ import requests
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, ROOT)
 
-from Utils import download_util
-from Utils.download_util import DownloadError, download_file, download_files, download_many
+from geodl.core import http as geodl_http
+from geodl.core.http import DownloadError, download_file, download_files, download_many, paths_or_raise
 
 BODY = b'0123456789' * 20000
 
@@ -75,7 +75,7 @@ class DownloadTestCase(unittest.TestCase):
         self.path = os.path.join(self.tmp, 'new dir', 'file.tif')
         # record the waits between retries instead of sleeping
         self.waits = []
-        sleep = mock.patch.object(download_util, 'time', mock.Mock(sleep=self.waits.append))
+        sleep = mock.patch.object(geodl_http, 'time', mock.Mock(sleep=self.waits.append))
         sleep.start()
         self.addCleanup(sleep.stop)
         env = mock.patch.dict(os.environ, {'NO_PROXY': '127.0.0.1', 'no_proxy': '127.0.0.1'})
@@ -180,6 +180,13 @@ class DownloadManyTest(DownloadTestCase):
         results = download_files([f'{base}/{name}' for name in 'abc'], self.tmp)
         self.assertEqual([r.error.status_code if r.error else None for r in results], [None, 404, None])
         self.assertEqual(self.files(), ['a', 'c'])
+
+    def test_paths_or_raise(self):
+        base = self.serve(b=[404])
+        results = download_files([base + '/a', base + '/b'], self.tmp)
+        self.assertEqual(paths_or_raise(results[:1]), [os.path.join(self.tmp, 'a')])
+        with self.assertRaisesRegex(DownloadError, '1 of 2 files failed'):
+            paths_or_raise(results)
 
     def test_same_file_is_downloaded_once(self):
         base = self.serve()

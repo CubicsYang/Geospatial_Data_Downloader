@@ -1,6 +1,5 @@
 """Offline tests, no network needed. Run from the project root: python -m unittest discover tests"""
 import os
-import shutil
 import sys
 import tempfile
 import unittest
@@ -13,9 +12,10 @@ from rasterio.transform import from_origin
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, ROOT)
 
-from Utils.coord_transformer import CoordProjector, CoordTransformer, ProjectionDefiner
-from Utils.mosaic_util import mosaic_dems
-from Utils.zip_util import unzip_file
+from geodl.core.archive import unzip_file
+from geodl.core.bbox import BBox
+from geodl.core.raster import CoordProjector, ProjectionDefiner, mosaic_dems
+from geodl.core.tiles import CoordTransformer
 
 
 class TempDirTestCase(unittest.TestCase):
@@ -26,6 +26,16 @@ class TempDirTestCase(unittest.TestCase):
 
     def path(self, *names):
         return os.path.join(self.tmp, *names)
+
+
+class BBoxTest(unittest.TestCase):
+    def test_invalid_boxes_are_rejected(self):
+        for box in ((16, 0, 15, 1), (0, 1, 1, 0), (0, 0, 0, 1), (170, 0, 190, 1), (0, -91, 1, 0), (float('nan'), 0, 1, 1)):
+            with self.assertRaises(ValueError):
+                BBox.of(box)
+
+    def test_cells(self):
+        self.assertEqual(BBox(-0.5, -4.2, 0.5, -4).cells(), [(-1, -5), (0, -5)])
 
 
 class CoordinatesTest(unittest.TestCase):
@@ -47,7 +57,6 @@ class CoordinatesTest(unittest.TestCase):
             self.assertAlmostEqual(actual, wanted, places=3)
 
 
-@unittest.skipUnless(shutil.which('gdal_translate') and shutil.which('gdalwarp'), 'GDAL command line tools not found')
 class GeoreferenceTest(TempDirTestCase):
     """Rows 8-11 at zoom 5 span about 66N to 41N, where treating Mercator as lat/lon is far off."""
     ZOOM, X1, Y1, X2, Y2 = 5, 17, 8, 19, 12
@@ -79,7 +88,7 @@ class GeoreferenceTest(TempDirTestCase):
     def test_reprojected_to_lat_lon(self):
         self.check_marker('epsg:4326')
 
-    def test_gdal_failure_is_raised(self):
+    def test_missing_image_is_an_error(self):
         definer = ProjectionDefiner('epsg:3857', self.path('missing.png'), self.path('out.tif'), 0, 0, 1, 1, 5)
         with self.assertRaises(Exception):
             definer.define_projection()

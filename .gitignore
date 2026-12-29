@@ -4,3 +4,9 @@
 .vscode/
 **/DS_Store
 **/.DS_Store
+# packaging
+/build/
+/dist/
+*.egg-info/
+# may hold cookies and user names
+/config.json

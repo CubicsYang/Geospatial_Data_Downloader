@@ -13,11 +13,14 @@ from unittest import mock
 import requests
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-sys.path[:0] = [ROOT, os.path.join(ROOT, 'Satellite_Imagery_downloader'), os.path.join(ROOT, 'SVI_downloader')]
+sys.path.insert(0, ROOT)
 
-import Google_Map
-import Google_SVI_downloader
-from Utils.download_util import DownloadError
+from geodl.core.http import DownloadError
+
+try:
+    from geodl.sources import google_svi, google_tiles
+except ImportError as e:
+    raise unittest.SkipTest(f'google_svi or google_tiles is not installed: {e}')
 
 IMAGE = b'\xff\xd8\xff tile'
 
@@ -39,7 +42,7 @@ class TempDirTestCase(unittest.TestCase):
 class GoogleTilesTest(TempDirTestCase):
     def setUp(self):
         super().setUp()
-        self.downloader = Google_Map.Google_Map_downloader(output_dir=self.tmp)
+        self.downloader = google_tiles.Google_Map_downloader(output_dir=self.tmp)
 
     def mock_get(self, **kwargs):
         return mock.patch.object(requests.Session, 'get', **kwargs)
@@ -79,7 +82,7 @@ class GoogleTilesTest(TempDirTestCase):
             seen.append(bar.count)
             return make_response(200, IMAGE)
 
-        with self.mock_get(side_effect=get), mock.patch('Utils.download_util.tqdm', return_value=bar):
+        with self.mock_get(side_effect=get), mock.patch('geodl.core.http.tqdm', return_value=bar):
             self.downloader.get_tiles(0, 0, 1, 3, 5, max_workers=2)
         self.assertLess(max(seen), 8)
         self.assertEqual(bar.count, 8)
@@ -105,29 +108,41 @@ class GoogleTilesTest(TempDirTestCase):
 class StreetViewTest(TempDirTestCase):
     def setUp(self):
         super().setUp()
-        self.downloader = Google_SVI_downloader.Google_SVI_downloader()
+        self.downloader = google_svi.Google_SVI_downloader()
 
     def test_missing_panorama_is_skipped(self):
-        with mock.patch.object(Google_SVI_downloader.streetview, 'download_panorama') as download:
+        with mock.patch.object(google_svi.streetview, 'download_panorama') as download:
             self.downloader.download_panorama(None, self.tmp)
         download.assert_not_called()
 
     def test_output_directory_is_created(self):
         path = os.path.join(self.tmp, 'panoramas')
-        with mock.patch.object(Google_SVI_downloader.streetview, 'download_panorama'):
+        with mock.patch.object(google_svi.streetview, 'download_panorama'):
             self.downloader.download_panorama(types.SimpleNamespace(id='abc'), path)
         self.assertTrue(os.path.isdir(path))
 
     def test_batch_accepts_panorama_without_address(self):
         pano = types.SimpleNamespace(id='abc', lat=1, lon=2, heading=0, yaw=0, pitch=0, date=None, address=None)
-        with mock.patch.object(Google_SVI_downloader.streetview, 'find_panorama', return_value=pano), \
+        with mock.patch.object(google_svi.streetview, 'find_panorama', return_value=pano), \
                 mock.patch('pandas.DataFrame.to_csv'):
             self.assertEqual(self.downloader.find_panorama_batch([2], [1]), [pano])
 
 
+    def test_download_near_points(self):
+        pano = types.SimpleNamespace(id='abc', lat=1, lon=2, heading=0, yaw=0, pitch=0, date=None, address=None)
+        found = {(1, 2): pano, (1.1, 2.1): pano, (5, 5): None}
+        with mock.patch.object(google_svi.streetview, 'find_panorama', side_effect=lambda lat, lon: found[lat, lon]), \
+                mock.patch.object(google_svi.streetview, 'download_panorama') as download:
+            paths = google_svi.download([(2, 1), (2.1, 1.1), (5, 5)], self.tmp)
+        self.assertEqual(paths, [os.path.join(self.tmp, name) for name in ('panos_metadata.csv', 'abc.jpg')])
+        self.assertEqual(download.call_count, 1)
+        with open(paths[0]) as f:
+            self.assertEqual(len(f.readlines()), 4)
+
+
 class GLCNotebookTest(TempDirTestCase):
     def run_download_cell(self, get):
-        with open(os.path.join(ROOT, 'LU_LC', 'downloaad-GLC_FCS30.ipynb'), encoding='utf-8') as f:
+        with open(os.path.join(ROOT, 'examples', 'downloaad-GLC_FCS30.ipynb'), encoding='utf-8') as f:
             cell = ''.join(json.load(f)['cells'][3]['source'])
         previous = os.getcwd()
         os.chdir(self.tmp)
