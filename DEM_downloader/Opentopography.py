@@ -1,7 +1,13 @@
 import requests
 import os
 import sys
-from tqdm import tqdm
+from urllib.parse import urlencode
+sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
+import Utils.download_util as download_util
+
+FILE_EXTENSIONS = {'GTiff': 'tif', 'HFA': 'img', 'AAIGrid': 'asc'}
+# The server prepares the whole DEM before it sends the first byte
+TIMEOUT = (10, 600)
 
 class OpenTopographyDownloader:
     """
@@ -20,6 +26,8 @@ class OpenTopographyDownloader:
         API key for accessing the OpenTopography API.
     output_dir : str
         Directory to save the downloaded DEM files.
+    The single-dataset methods return the path of the file and raise DownloadError on failure.
+    The multi-dataset methods return a list with one DownloadResult per dataset.
     Methods:
     --------
     __init__(self, api_key='demoapikeyot2022', dem_type='globaldem', output_dir=r'output'):
@@ -49,155 +57,80 @@ class OpenTopographyDownloader:
             self.datasetName_list = datasetName_list
             self.base_url = 'https://portal.opentopography.org/API/usgsdem'
         else:
-            print("Invalid DEM type, please choose 'globaldem' or 'usgsdem'")
-            return
+            raise ValueError("Invalid DEM type, please choose 'globaldem' or 'usgsdem'")
         self.session = requests.Session()
         self.api_key = api_key
         self.output_dir = output_dir
-        if not os.path.exists(output_dir):
-            os.makedirs(output_dir)
-        
+        os.makedirs(output_dir, exist_ok=True)
+
     def get_dataset_name_list(self):
-        if self.dem_type == 'globaldem':
-            return self.datasetName_list
-        elif self.dem_type == 'usgsdem':
-            return self.datasetName_list
-        else:
-            print("Invalid DEM type, please choose 'globaldem' or 'usgsdem'")
-            return []
+        return self.datasetName_list
 
     # Backward-compatible alias
     def get_datasetName_list(self):
         return self.get_dataset_name_list()
     
     def file_format_extension_mapping(self, output_format):
-        if output_format == 'GTiff':
-            return 'tif'
-        elif output_format == 'HFA':
-            return 'img'
-        elif output_format == 'AAIGrid':
-            return 'asc'
+        if output_format not in FILE_EXTENSIONS:
+            raise ValueError(f"Output format {output_format} not supported, choose from {list(FILE_EXTENSIONS)}")
+        return FILE_EXTENSIONS[output_format]
     
     # Backward-compatible alias (keeps original typo)
     def file_format_extension_mappping(self, format):
         return self.file_format_extension_mapping(format)
         
-    def download_global_dem(self, south, north, west, east, output_format='GTiff', dataset_name='COP30'):
+    def _job(self, south, north, west, east, output_format, dataset_name):
+        """Return the (url, output_path) of a request"""
         if dataset_name not in self.datasetName_list:
-            print(f"DEM type {dataset_name} not supported")
-            return
-        else:
-            url = f"{self.base_url}?demtype={dataset_name}&south={south}&north={north}&west={west}&east={east}&outputFormat={output_format}&API_Key={self.api_key}"
-            try:
-                response = self.session.get(url, stream=True)
-                if response.status_code == 200:
-                    file_extension = self.file_format_extension_mapping(output_format)
-                    filename = f"{dataset_name}_{south}_{north}_{west}_{east}.{file_extension}"
-                    output_path = os.path.join(self.output_dir, filename)
-                    with open(output_path, 'wb') as f:
-                            for chunk in response.iter_content(chunk_size=8192):
-                                if chunk:
-                                    f.write(chunk)
-                    print(f"Downloaded DEM to {output_path}")
-                else:
-                    print(f"Failed to download DEM, status code: {response.status_code}, error message: {status_code_error_message(response.status_code)}")
-                    print(response.text)
-            except Exception as e:
-                print(f"Failed to download DEM: {e}")
+            raise ValueError(f"Dataset {dataset_name} not supported, choose from {self.datasetName_list}")
+        file_extension = self.file_format_extension_mapping(output_format)
+        query = urlencode({
+            'demtype' if self.dem_type == 'globaldem' else 'datasetName': dataset_name,
+            'south': south, 'north': north, 'west': west, 'east': east,
+            'outputFormat': output_format, 'API_Key': self.api_key})
+        filename = f"{dataset_name}_{south}_{north}_{west}_{east}.{file_extension}"
+        return f"{self.base_url}?{query}", os.path.join(self.output_dir, filename)
+
+    def _download_one(self, *job_args):
+        url, output_path = self._job(*job_args)
+        download_util.download_file(url, output_path, session=self.session, timeout=TIMEOUT)
+        print(f"DEM is ready at {output_path}")
+        return output_path
+
+    def _download_several(self, south, north, west, east, output_format, dataset_names):
+        jobs = [self._job(south, north, west, east, output_format, name) for name in dataset_names]
+        # one at a time, the API limits the request rate
+        results = download_util.download_many(jobs, max_workers=1, session=self.session, timeout=TIMEOUT)
+        download_util.print_summary(results)
+        return results
+
+    def download_global_dem(self, south, north, west, east, output_format='GTiff', dataset_name='COP30'):
+        return self._download_one(south, north, west, east, output_format, dataset_name)
 
     # Backward-compatible alias
     def download_global_DEM(self, south, north, west, east, format='GTiff', datasetName='COP30'):
-        self.download_global_dem(south, north, west, east, output_format=format, dataset_name=datasetName)
+        return self.download_global_dem(south, north, west, east, output_format=format, dataset_name=datasetName)
+
+    def download_global_dems(self, south, north, west, east, output_format='GTiff', dataset_names=('COP30', 'SRTMGL1', 'SRTMGL3')):
+        return self._download_several(south, north, west, east, output_format, dataset_names)
+
+    # Backward-compatible alias
+    def download_global_DEMs(self, south, north, west, east, format='GTiff', datasetNames=('COP30', 'SRTMGL1', 'SRTMGL3')):
+        return self.download_global_dems(south, north, west, east, output_format=format, dataset_names=datasetNames)
 
     def download_usgs_dem(self, south, north, west, east, output_format='GTiff', dataset_name='USGS10m'):
-        if dataset_name not in self.datasetName_list:
-            print(f"Dataset name {dataset_name} not supported")
-            return
-        else:
-            url = f"{self.base_url}?datasetName={dataset_name}&south={south}&north={north}&west={west}&east={east}&outputFormat={output_format}&API_Key={self.api_key}"
-            response = self.session.get(url, stream=True)
-            if response.status_code == 200:
-                file_extension = self.file_format_extension_mapping(output_format)
-                filename = f"{dataset_name}_{south}_{north}_{west}_{east}.{file_extension}"
-                output_path = os.path.join(self.output_dir, filename)
-                with open(output_path, 'wb') as f:
-                    for chunk in response.iter_content(chunk_size=8192):
-                        if chunk:
-                            f.write(chunk)
-                print(f"Downloaded DEM to {output_path}")
-            else:
-                print(f"Failed to download DEM, status code: {response.status_code}, error message: {status_code_error_message(response.status_code)}")
-                print(response.text)
+        return self._download_one(south, north, west, east, output_format, dataset_name)
 
     # Backward-compatible alias
     def download_usgs_DEM(self, south, north, west, east, format='GTiff', datasetName='USGS10m'):
-        self.download_usgs_dem(south, north, west, east, output_format=format, dataset_name=datasetName)
-            
-    def download_global_dems(self, south, north, west, east, output_format='GTiff', dataset_names=['COP30', 'SRTMGL1', 'SRTMGL3']):
-        for dataset_name in tqdm(dataset_names):
-            if dataset_name not in self.datasetName_list:
-                print(f"DEM type {dataset_name} not supported")
-            else:
-                url = f"{self.base_url}?demtype={dataset_name}&south={south}&north={north}&west={west}&east={east}&outputFormat={output_format}&API_Key={self.api_key}"
-                try:
-                    response = self.session.get(url, stream=True)
-                    if response.status_code == 200:
-                        file_extension = self.file_format_extension_mapping(output_format)
-                        filename = f"{dataset_name}_{south}_{north}_{west}_{east}.{file_extension}"
-                        output_path = os.path.join(self.output_dir, filename)
-                        with open(output_path, 'wb') as f:
-                            for chunk in response.iter_content(chunk_size=8192):
-                                if chunk:
-                                    f.write(chunk)
-                        print(f"Downloaded DEM to {output_path}")
-                    else:
-                        print(f"Failed to download DEM, status code: {response.status_code}, error message: {status_code_error_message(response.status_code)}")
-                        print(response.text)
-                except Exception as e:
-                    print(f"Failed to download DEM: {e}")
+        return self.download_usgs_dem(south, north, west, east, output_format=format, dataset_name=datasetName)
+
+    def download_usgs_dems(self, south, north, west, east, output_format='GTiff', dataset_names=('USGS30m', 'USGS10m', 'USGS1m')):
+        return self._download_several(south, north, west, east, output_format, dataset_names)
 
     # Backward-compatible alias
-    def download_global_DEMs(self, south, north, west, east, format='GTiff', datasetNames=['COP30', 'SRTMGL1', 'SRTMGL3']):
-        self.download_global_dems(south, north, west, east, output_format=format, dataset_names=datasetNames)
-
-    def download_usgs_dems(self, south, north, west, east, output_format='GTiff', dataset_names=['USGS30m', 'USGS10m', 'USGS1m']):
-        for dataset_name in tqdm(dataset_names):
-            if dataset_name not in self.datasetName_list:
-                print(f"Dataset name {dataset_name} not supported")
-            else:
-                try:
-                    url = f"{self.base_url}?datasetName={dataset_name}&south={south}&north={north}&west={west}&east={east}&outputFormat={output_format}&API_Key={self.api_key}"
-                    response = self.session.get(url, stream=True)
-                    if response.status_code == 200:
-                        file_extension = self.file_format_extension_mapping(output_format)
-                        filename = f"{dataset_name}_{south}_{north}_{west}_{east}.{file_extension}"
-                        output_path = os.path.join(self.output_dir, filename)
-                        with open(output_path, 'wb') as f:
-                            for chunk in response.iter_content(chunk_size=8192):
-                                if chunk:
-                                    f.write(chunk)
-                        print(f"Downloaded DEM to {output_path}")
-                    else:
-                        print(f"Failed to download DEM, status code: {response.status_code}, error message: {status_code_error_message(response.status_code)}")
-                        print(response.text)
-                except Exception as e:
-                    print(f"Failed to download DEM: {e}")
-
-    # Backward-compatible alias
-    def download_usgs_DEMs(self, south, north, west, east, format='GTiff', datasetNames=['USGS30m', 'USGS10m', 'USGS1m']):
-        self.download_usgs_dems(south, north, west, east, output_format=format, dataset_names=datasetNames)
-                    
-def status_code_error_message(status_code):
-    if status_code == 400:
-        return "Invalid request, please check the request parameters"
-    elif status_code == 401:
-        return "Unauthorized, please check the API key"
-    elif status_code == 500:
-        return "Internal server error"
-    elif status_code == 204:
-        return "No content"
-    else:
-        return "Unknown error"
+    def download_usgs_DEMs(self, south, north, west, east, format='GTiff', datasetNames=('USGS30m', 'USGS10m', 'USGS1m')):
+        return self.download_usgs_dems(south, north, west, east, output_format=format, dataset_names=datasetNames)
 
 if __name__ == "__main__":
     south, north, west, east = 50, 50.1, 14.35, 14.6

@@ -1,13 +1,18 @@
 import argparse
 import json
 import os
+import sys
 
 from FABDEM import FABDEMDownloader
 from Opentopography import OpenTopographyDownloader
 from Copernicus import CopernicusDEMDownloader
+from Utils.download_util import DownloadError
 
 
 VALID_SOURCES = ["fabdem", "opentopo-global", "opentopo-usgs", "copernicus"]
+VALID_RESOLUTIONS = [30, 90]
+DEFAULT_OUTPUT_DIR = "output"
+DEFAULT_RESOLUTION = 30
 
 
 def load_task_from_config(config_path, task_name):
@@ -33,10 +38,11 @@ def parse_args():
     parser.add_argument("--north", type=float, default=None)
     parser.add_argument("--west", type=float, default=None)
     parser.add_argument("--east", type=float, default=None)
-    parser.add_argument("--output-dir", default="output")
+    # Defaults for these two are applied in resolve_args, so that values from --task can take effect
+    parser.add_argument("--output-dir", default=None, help=f"default: {DEFAULT_OUTPUT_DIR}")
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--dataset", default=None)
-    parser.add_argument("--resolution", type=int, default=30, choices=[30, 90])
+    parser.add_argument("--resolution", type=int, default=None, choices=VALID_RESOLUTIONS, help=f"default: {DEFAULT_RESOLUTION}")
     return parser.parse_args()
 
 
@@ -52,6 +58,10 @@ def resolve_args(args):
 
     if args.api_key is None:
         args.api_key = "demoapikeyot2022"
+    if args.output_dir is None:
+        args.output_dir = DEFAULT_OUTPUT_DIR
+    if args.resolution is None:
+        args.resolution = DEFAULT_RESOLUTION
 
     missing = [field for field in ["source", "south", "north", "west", "east"] if getattr(args, field) is None]
     if missing:
@@ -61,32 +71,40 @@ def resolve_args(args):
     if args.source not in VALID_SOURCES:
         raise ValueError(f"Invalid source: {args.source}")
 
+    if args.resolution not in VALID_RESOLUTIONS:
+        raise ValueError(f"Invalid resolution: {args.resolution}, choose from {VALID_RESOLUTIONS}")
+
     return args
 
 
 def run_demo(args):
+    """Run the download and return True if everything was downloaded"""
     if args.source == "fabdem":
         downloader = FABDEMDownloader(output_dir=args.output_dir)
-        downloader.download_fabdem(args.south, args.north, args.west, args.east)
-        return
+        results = downloader.download_fabdem(args.south, args.north, args.west, args.east)
+        return not any(result.error for result in results)
 
     if args.source == "opentopo-global":
         dataset_name = args.dataset or "COP30"
         downloader = OpenTopographyDownloader(api_key=args.api_key, dem_type="globaldem", output_dir=args.output_dir)
         downloader.download_global_dem(args.south, args.north, args.west, args.east, dataset_name=dataset_name)
-        return
+        return True
 
     if args.source == "opentopo-usgs":
         dataset_name = args.dataset or "USGS10m"
         downloader = OpenTopographyDownloader(api_key=args.api_key, dem_type="usgsdem", output_dir=args.output_dir)
         downloader.download_usgs_dem(args.south, args.north, args.west, args.east, dataset_name=dataset_name)
-        return
+        return True
 
     if args.source == "copernicus":
         downloader = CopernicusDEMDownloader(output_dir=args.output_dir, resolution=args.resolution)
-        downloader.download_extent(args.west, args.east, args.south, args.north)
-        return
+        results = downloader.download_extent(args.west, args.east, args.south, args.north)
+        return not any(result.error for result in results)
 
 
 if __name__ == "__main__":
-    run_demo(resolve_args(parse_args()))
+    try:
+        succeeded = run_demo(resolve_args(parse_args()))
+    except DownloadError as e:
+        sys.exit(f"Download failed: {e}")
+    sys.exit(0 if succeeded else 1)

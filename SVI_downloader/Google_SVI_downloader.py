@@ -15,6 +15,10 @@ class Google_SVI_downloader:
             path (str): path to save the image
             zoom (int): zoom level
         """
+        if pano is None:
+            print("No panorama to download")
+            return
+        os.makedirs(path, exist_ok=True)
         path = os.path.join(path, f"{pano.id}.jpg")
         streetview.download_panorama(pano, path, zoom=zoom) 
         return 
@@ -64,7 +68,7 @@ class Google_SVI_downloader:
                             'yaw': pano.yaw,
                             'pitch': pano.pitch,
                             'date': pano.date,
-                            'location': str(pano.address[-1])})
+                            'location': str(pano.address[-1]) if pano.address else None})
                     else:
                         metadata.append({
                             'pid': None,

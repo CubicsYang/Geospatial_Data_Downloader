@@ -1,0 +1,160 @@
+"""Offline tests, no network needed. Run from the project root: python -m unittest discover tests"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+sys.path[:0] = [ROOT, os.path.join(ROOT, 'DEM_downloader')]
+
+import demo
+from Copernicus import CopernicusDEMDownloader
+from FABDEM import FABDEMDownloader
+from Opentopography import OpenTopographyDownloader
+from Utils.download_util import DownloadError
+
+
+class CopernicusTilesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.downloader = CopernicusDEMDownloader(output_dir=tmp.name)
+
+    def requested_tiles(self, method, *args):
+        with mock.patch('Utils.download_util.download_file') as download_file:
+            getattr(self.downloader, method)(*args)
+        return sorted(call.args[0].split('_COG_10_')[1].split('_DEM')[0] for call in download_file.call_args_list)
+
+    def test_urls(self):
+        name = 'Copernicus_DSM_COG_10_S05_00_E015_00_DEM'
+        self.assertEqual(self.downloader.tile_url(15, -5),
+                         f'https://copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif')
+        self.downloader.resolution = 90
+        name = 'Copernicus_DSM_COG_30_N05_00_W105_00_DEM'
+        self.assertEqual(self.downloader.tile_url(-105, 5),
+                         f'https://copernicus-dem-90m.s3.amazonaws.com/{name}/{name}.tif')
+
+    def test_sea_tiles_are_not_failures(self):
+        def download_file(url, path, **kwargs):
+            if 'E014' in url:
+                raise DownloadError('not found', 404)
+            if 'E015' in url:
+                raise DownloadError('server error', 500)
+
+        with mock.patch('Utils.download_util.download_file', download_file):
+            results = self.downloader.download_extent(14, 17, 50, 51)
+        self.assertEqual([r.error.status_code if r.error else None for r in results], [500, None])
+
+    def test_southern_hemisphere(self):
+        self.assertEqual(self.requested_tiles('download_extent', 15.7, 16.3, -4.2, -3.5),
+                         ['S04_00_E015_00', 'S04_00_E016_00', 'S05_00_E015_00', 'S05_00_E016_00'])
+
+    def test_western_hemisphere(self):
+        self.assertEqual(self.requested_tiles('download_extent', -105.234, -105.223, 40.234, 40.24),
+                         ['N40_00_W106_00'])
+
+    def test_extent_crossing_equator_and_prime_meridian(self):
+        self.assertEqual(self.requested_tiles('download_extent', -0.5, 0.5, -0.5, 0.5),
+                         ['N00_00_E000_00', 'N00_00_W001_00', 'S01_00_E000_00', 'S01_00_W001_00'])
+
+    def test_whole_degree_edges_do_not_add_neighbours(self):
+        self.assertEqual(self.requested_tiles('download_extent', 14, 15, 50, 51), ['N50_00_E014_00'])
+
+    def test_zero_size_extent(self):
+        self.assertEqual(self.requested_tiles('download_extent', 14, 14, 50, 50), ['N50_00_E014_00'])
+
+    def test_reversed_extent_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.downloader.tiles_for_extent(16, 15, 0, 1)
+
+    def test_single_point(self):
+        self.assertEqual(self.requested_tiles('download_tile', -0.5, -4.2), ['S05_00_W001_00'])
+
+
+class FABDEMTest(unittest.TestCase):
+    def test_each_zip_is_downloaded_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = FABDEMDownloader(output_dir=tmp)
+            with mock.patch('Utils.download_util.download_file') as download_file:
+                downloader.download_fabdem(-4.2, -3.5, 15.7, 16.3)
+                downloader.download_fabdem(-4.2, -3.5, 19.5, 20.5)
+        names = [os.path.basename(call.args[1]) for call in download_file.call_args_list]
+        first = 'S10E010-N00E020_FABDEM_V1-2.zip'
+        self.assertEqual(names[0], first)
+        self.assertCountEqual(names[1:], [first, 'S10E020-N00E030_FABDEM_V1-2.zip'])
+
+
+class OpenTopographyTest(unittest.TestCase):
+    BBOX = (50, 50.1, 14.35, 14.6)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        patcher = mock.patch('Utils.download_util.download_file')
+        self.download_file = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def requests(self):
+        return [(parse_qs(urlsplit(call.args[0]).query), os.path.basename(call.args[1]))
+                for call in self.download_file.call_args_list]
+
+    def test_global_request(self):
+        downloader = OpenTopographyDownloader(api_key='key', output_dir=self.tmp)
+        downloader.download_global_DEM(*self.BBOX, format='AAIGrid', datasetName='SRTMGL1')
+        (query, filename), = self.requests()
+        self.assertEqual(query, {'demtype': ['SRTMGL1'], 'south': ['50'], 'north': ['50.1'], 'west': ['14.35'],
+                                 'east': ['14.6'], 'outputFormat': ['AAIGrid'], 'API_Key': ['key']})
+        self.assertEqual(filename, 'SRTMGL1_50_50.1_14.35_14.6.asc')
+
+    def test_usgs_batch(self):
+        downloader = OpenTopographyDownloader(dem_type='usgsdem', output_dir=self.tmp)
+        results = downloader.download_usgs_DEMs(*self.BBOX)
+        self.assertEqual([query['datasetName'][0] for query, _ in self.requests()], ['USGS30m', 'USGS10m', 'USGS1m'])
+        self.assertEqual(len(results), 3)
+
+    def test_invalid_arguments(self):
+        with self.assertRaises(ValueError):
+            OpenTopographyDownloader(dem_type='other', output_dir=self.tmp)
+        downloader = OpenTopographyDownloader(output_dir=self.tmp)
+        with self.assertRaises(ValueError):
+            downloader.download_global_dem(*self.BBOX, dataset_name='USGS10m')
+        with self.assertRaises(ValueError):
+            downloader.download_global_dem(*self.BBOX, output_format='PNG')
+        self.download_file.assert_not_called()
+
+
+class TaskConfigTest(unittest.TestCase):
+    TASK = {'source': 'copernicus', 'south': 0, 'north': 1, 'west': 0, 'east': 1}
+
+    def resolve(self, task, *cli_args):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = os.path.join(tmp, 'config.json')
+            with open(config, 'w') as f:
+                json.dump({'tasks': {'t': task}}, f)
+            with mock.patch('sys.argv', ['demo.py', '--config', config, '--task', 't', *cli_args]):
+                return demo.resolve_args(demo.parse_args())
+
+    def test_task_values_are_used(self):
+        args = self.resolve({**self.TASK, 'output_dir': 'my_dir', 'resolution': 90})
+        self.assertEqual((args.output_dir, args.resolution), ('my_dir', 90))
+
+    def test_command_line_wins_over_task(self):
+        args = self.resolve({**self.TASK, 'output_dir': 'my_dir', 'resolution': 90},
+                            '--output-dir', 'cli_dir', '--resolution', '30')
+        self.assertEqual((args.output_dir, args.resolution), ('cli_dir', 30))
+
+    def test_defaults(self):
+        args = self.resolve(self.TASK)
+        self.assertEqual((args.output_dir, args.resolution), ('output', 30))
+
+    def test_invalid_resolution_in_task(self):
+        with self.assertRaises(ValueError):
+            self.resolve({**self.TASK, 'resolution': 45})
+
+
+if __name__ == '__main__':
+    unittest.main()

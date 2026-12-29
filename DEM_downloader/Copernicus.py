@@ -1,54 +1,42 @@
+import math
 import os
-import subprocess
+import sys
+sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
+import Utils.download_util as download_util
 
 class CopernicusDEMDownloader:
+    """Download Copernicus DEM tiles (GLO-30 / GLO-90) from the public AWS buckets over HTTPS"""
+
     def __init__(self, output_dir=r"output", resolution=30, save_path=None, resolutions=None):
         if save_path is not None:
             output_dir = save_path
         if resolutions is not None:
             resolution = resolutions
 
-        if not os.path.exists(output_dir):
-            os.makedirs(output_dir)
-        if not self.check_aws_cli():
-            raise EnvironmentError("Please install AWS CLI first")
-        else:
-            self.output_dir = output_dir
-            self.resolution = int(resolution)
-            # Backward-compatible attributes
-            self.save_path = self.output_dir
-            self.resolutions = self.resolution
-            print("AWS CLI is installed")
+        os.makedirs(output_dir, exist_ok=True)
+        self.output_dir = output_dir
+        self.resolution = int(resolution)
+        # Backward-compatible attributes
+        self.save_path = self.output_dir
+        self.resolutions = self.resolution
 
-    def check_aws_cli(self):
-        try:
-            res = subprocess.run(["aws", "--version"], check=False, capture_output=True, text=True)
-            output_str = (res.stdout or "") + (res.stderr or "")
-            return "aws-cli" in output_str
-        except Exception as e:
-            print(f'An exception occurred: {e}')
-            return False
-    
-    def cmd_init(self, lon, lat):
-        s_lon = str(abs(lon))
-        s_lat = str(abs(lat))
-        if abs(lon) < 10:
-            s_lon = "00" + str(abs(lon))
-        elif abs(lon) < 100:
-            s_lon = "0" + str(abs(lon))
-        if abs(lat) < 10:
-            s_lat = "0" + str(abs(lat))
-        if lon < 0:
-            c_lon = "W" + str(s_lon)
-        else:
-            c_lon = "E" + str(s_lon)
-        if lat < 0:
-            c_lat = "S" + str(s_lat)
-        else:
-            c_lat = "N" + str(s_lat)
-        cmd = "aws s3 cp --no-sign-request" + " s3://copernicus-dem-{0}m/Copernicus_DSM_COG_{1}_{2}_00_{3}_00_DEM/ {4} --recursive".format(
-            str(self.resolution), str(int(self.resolution / 3)), str(c_lat), str(c_lon), self.output_dir)
-        return cmd
+    def tile_url(self, lon, lat):
+        """URL of the tile whose south-west corner is at (lon, lat), both whole degrees"""
+        c_lon = f"{'W' if lon < 0 else 'E'}{abs(lon):03d}"
+        c_lat = f"{'S' if lat < 0 else 'N'}{abs(lat):02d}"
+        # the number in the tile name is the resolution in arc seconds * 10
+        name = f"Copernicus_DSM_COG_{self.resolution // 3}_{c_lat}_00_{c_lon}_00_DEM"
+        return f"https://copernicus-dem-{self.resolution}m.s3.amazonaws.com/{name}/{name}.tif"
+
+    def _download_tiles(self, tiles, max_workers):
+        urls = [self.tile_url(lon, lat) for lon, lat in tiles]
+        results = download_util.download_files(urls, self.output_dir, max_workers=max_workers)
+        # tiles without any land do not exist
+        found = [r for r in results if not (r.error and r.error.status_code == 404)]
+        if len(found) < len(results):
+            print(f"{len(results) - len(found)} tiles are not in the dataset (usually open sea)")
+        download_util.print_summary(found)
+        return found
 
     def download_tile(self, lon, lat):
         """Get Copernicus Dem by lon and lat
@@ -56,18 +44,28 @@ class CopernicusDEMDownloader:
         Args:
             lon (number): longitude
             lat (number): latitude
-        """
-        lon = int(lon)
-        lat = int(lat)
-        cmd = self.cmd_init(lon, lat)
-        try:
-            res = os.popen(cmd)
-            output_str = res.read()  # 获得输出字符串
-            print(output_str)
-        except Exception as e:
-            print(f'An exception occurred: {e}')
 
-    def download_extent(self, lon_min, lon_max, lat_min, lat_max):
+        Returns:
+            list: DownloadResult of the tile, empty if it is not in the dataset
+        """
+        # Tiles are named after their south-west corner, so round down (not toward zero)
+        return self._download_tiles([(math.floor(lon), math.floor(lat))], max_workers=1)
+
+    @staticmethod
+    def tiles_for_extent(lon_min, lon_max, lat_min, lat_max):
+        """List the (lon, lat) south-west corners of the 1-degree tiles covering an extent
+
+        A tile that only touches the east or north edge of the extent is not included.
+        An extent with no width or height still yields the tile containing it.
+        """
+        if lon_min > lon_max or lat_min > lat_max:
+            raise ValueError("lon_min/lat_min must not be greater than lon_max/lat_max")
+        west, south = math.floor(lon_min), math.floor(lat_min)
+        east = max(math.ceil(lon_max), west + 1)
+        north = max(math.ceil(lat_max), south + 1)
+        return [(lon, lat) for lon in range(west, east) for lat in range(south, north)]
+
+    def download_extent(self, lon_min, lon_max, lat_min, lat_max, max_workers=4):
         """Get Copernicus Dems by extent 
 
         Args:
@@ -75,30 +73,22 @@ class CopernicusDEMDownloader:
             lon_max (number): 
             lat_min (number): 
             lat_max (number):
+            max_workers (int): number of parallel downloads
+
+        Returns:
+            list: one DownloadResult per tile that is in the dataset
         """
-        lon_min = int(lon_min)
-        lon_max = int(lon_max)
-        lat_min = int(lat_min)
-        lat_max = int(lat_max)
-        for lon in range(lon_min, lon_max + 1):
-            for lat in range(lat_min, lat_max + 1):
-                cmd = self.cmd_init(lon, lat)
-                try:
-                    res = os.popen(cmd)
-                    output_str = res.read()  # 获得输出字符串
-                    print(output_str)
-                except Exception as e:
-                    print(f'An exception occurred: {e}')
+        return self._download_tiles(self.tiles_for_extent(lon_min, lon_max, lat_min, lat_max), max_workers)
 
     # Backward-compatible aliases
     def get_remote_file(self, lon, lat):
-        self.download_tile(lon, lat)
+        return self.download_tile(lon, lat)
 
     def get_remote_file_batch(self, lon_min, lon_max, lat_min, lat_max):
-        self.download_extent(lon_min, lon_max, lat_min, lat_max)
+        return self.download_extent(lon_min, lon_max, lat_min, lat_max)
 
 if __name__ == "__main__":
     downloader = CopernicusDEMDownloader()
     # downloader.get_remote_file(39, 1)
-    downloader.download_extent(-180, 180, -90, 90)
+    downloader.download_extent(14.35, 14.6, 50, 50.1)
     # downloader.get_remote_file_batch(-9, 9, -90, 90)
