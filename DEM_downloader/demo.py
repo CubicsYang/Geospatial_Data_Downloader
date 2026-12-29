@@ -6,10 +6,11 @@ import sys
 from FABDEM import FABDEMDownloader
 from Opentopography import OpenTopographyDownloader
 from Copernicus import CopernicusDEMDownloader
+from GEM15 import GEM15Downloader
 from Utils.download_util import DownloadError
 
 
-VALID_SOURCES = ["fabdem", "opentopo-global", "opentopo-usgs", "copernicus"]
+VALID_SOURCES = ["fabdem", "opentopo-global", "opentopo-usgs", "copernicus", "gem15"]
 VALID_RESOLUTIONS = [30, 90]
 DEFAULT_OUTPUT_DIR = "output"
 DEFAULT_RESOLUTION = 30
@@ -43,13 +44,14 @@ def parse_args():
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--dataset", default=None)
     parser.add_argument("--resolution", type=int, default=None, choices=VALID_RESOLUTIONS, help=f"default: {DEFAULT_RESOLUTION}")
+    parser.add_argument("--clip", action="store_true", default=None, help="gem15 only: download just the bounding box instead of whole 1x1 degree tiles")
     return parser.parse_args()
 
 
 def resolve_args(args):
     if args.task:
         task_config, default_api_key = load_task_from_config(args.config, args.task)
-        for field in ["source", "south", "north", "west", "east", "output_dir", "dataset", "resolution"]:
+        for field in ["source", "south", "north", "west", "east", "output_dir", "dataset", "resolution", "clip"]:
             if getattr(args, field) is None and field in task_config:
                 setattr(args, field, task_config[field])
 
@@ -100,6 +102,13 @@ def run_demo(args):
         downloader = CopernicusDEMDownloader(output_dir=args.output_dir, resolution=args.resolution)
         results = downloader.download_extent(args.west, args.east, args.south, args.north)
         return not any(result.error for result in results)
+
+    if args.source == "gem15":
+        # --dataset: dsm, dtm (alias dem); both when omitted
+        products = args.dataset or GEM15Downloader.PRODUCTS
+        downloader = GEM15Downloader(output_dir=args.output_dir)
+        downloader.download_gem15(args.south, args.north, args.west, args.east, products=products, clip=bool(args.clip))
+        return True
 
 
 if __name__ == "__main__":

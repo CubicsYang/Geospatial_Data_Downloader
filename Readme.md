@@ -10,6 +10,7 @@ A simple python script to download geospatial data from the internet. These scri
   - [EU_DTM](https://land.copernicus.eu/imagery-in-situ/eu-dem/eu-dem-v1.1?tab=download)
   - [GEDI_L3](https://lpdaac.usgs.gov/products/gedi02_bv001/)
   - [GEBCO](https://www.gebco.net/)
+  - [GEM-15 v1.1](https://developers.google.com/earth-engine/datasets/catalog/projects_climate-and-sustainability_assets_gem-15_v1_1) (DSM and DTM, 15 m)
 - Land Use/Land Cover
   - [GLC_FCS30](https://data.casearth.cn/en/sdo/detail/64d0950d08415d6cdb033018)
 - Satellite Imagery
@@ -45,6 +46,25 @@ usgsdem_downloader.download_usgs_DEMs(south, north, west, east)
 # 'USGS30m', 'USGS10m', 'USGS1m'
 usgsdem_downloader.download_usgs_DEM(south, north, west, east, datasetName='USGS10m')
 ```
+## Download GEM-15 v1.1 DSM and DTM
+Tiles are found through the [STAC catalog](https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/stac/catalog.json), no account or API key needed.
+```python
+# using GEM15.py
+south, north, west, east = -4.35, -4.30, 15.25, 15.30
+downloader = GEM15Downloader(output_dir='output')
+# only the bounding box, DSM and DTM
+downloader.download_gem15(south, north, west, east, clip=True)
+# whole 1x1 degree tiles, bare-earth model only ('dsm', 'dtm', 'dem' is an alias of 'dtm')
+downloader.download_gem15(south, north, west, east, products='dtm')
+```
+or from the command line:
+```bash
+python DEM_downloader/demo.py --source gem15 --dataset dem --clip --south -4.35 --north -4.30 --west 15.25 --east 15.30
+```
+- One GeoTIFF per tile and product, in the local UTM zone. Heights are metres above the EGM2008 geoid (EPSG:3855), nodata is NaN.
+- The DSM has 5 bands: `dsm`, `dsm_percentile_5`, `dsm_percentile_50`, `dsm_percentile_95`, `dsm_std`. A whole tile is typically ~800 MB (DTM ~170 MB).
+- Not covered: Russia, China, Mongolia, Greenland and Antarctica. Water, snow and ice are masked.
+- License: CC-BY 4.0, with the attribution "This dataset is produced by Google".
 ## Download Google Map Tiles
 ```python
 # using GoogleMap.py
@@ -55,4 +75,5 @@ google_map_downloader.download_google_satellite(left, top, right, bottom, zoom=1
 # Acknowledgement
 Thanks for the following sources for providing the data:
 - [OpenTopography](https://opentopography.org/)
+- [GEM-15](https://eartharxiv.org/repository/view/16034/) (This dataset is produced by Google)
 - [Google Map](https://www.google.com/maps)

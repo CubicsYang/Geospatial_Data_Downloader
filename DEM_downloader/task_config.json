@@ -27,6 +27,15 @@
       "east": 16.3,
       "resolution": 30,
       "output_dir": "output"
+    },
+    "kinshasa_gem15": {
+      "source": "gem15",
+      "south": -4.2,
+      "north": -3.5,
+      "west": 15.7,
+      "east": 16.3,
+      "clip": true,
+      "output_dir": "output"
     }
   }
 }

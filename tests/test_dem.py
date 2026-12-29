@@ -127,6 +127,17 @@ class OpenTopographyTest(unittest.TestCase):
         self.download_file.assert_not_called()
 
 
+class GEM15DemoTest(unittest.TestCase):
+    def test_bundled_task_runs_and_reports_success(self):
+        with mock.patch('sys.argv', ['demo.py', '--task', 'kinshasa_gem15']):
+            args = demo.resolve_args(demo.parse_args())
+        with mock.patch.object(demo, 'GEM15Downloader') as downloader:
+            self.assertTrue(demo.run_demo(args))
+        call = downloader.return_value.download_gem15.call_args
+        self.assertEqual(call.args, (-4.2, -3.5, 15.7, 16.3))
+        self.assertTrue(call.kwargs['clip'])
+
+
 class TaskConfigTest(unittest.TestCase):
     TASK = {'source': 'copernicus', 'south': 0, 'north': 1, 'west': 0, 'east': 1}
 
