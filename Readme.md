@@ -46,8 +46,8 @@ usgsdem_downloader.download_usgs_DEMs(south, north, west, east)
 # 'USGS30m', 'USGS10m', 'USGS1m'
 usgsdem_downloader.download_usgs_DEM(south, north, west, east, datasetName='USGS10m')
 ```
-## Download GEM-15 v1.1 DSM and DTM
-Tiles are found through the [STAC catalog](https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/stac/catalog.json), no account or API key needed.
+## Download GEM-15 DSM and DTM
+Version 1.1 is the default, its tiles are found through the [STAC catalog](https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/stac/catalog.json), no account or API key needed.
 ```python
 # using GEM15.py
 south, north, west, east = -4.35, -4.30, 15.25, 15.30
@@ -56,14 +56,18 @@ downloader = GEM15Downloader(output_dir='output')
 downloader.download_gem15(south, north, west, east, clip=True)
 # whole 1x1 degree tiles, bare-earth model only ('dsm', 'dtm', 'dem' is an alias of 'dtm')
 downloader.download_gem15(south, north, west, east, products='dtm')
+# version 2.0.0, see the note below
+GEM15Downloader(output_dir='output', version='2.0.0').download_gem15(south, north, west, east, clip=True)
 ```
 or from the command line:
 ```bash
 python DEM_downloader/demo.py --source gem15 --dataset dem --clip --south -4.35 --north -4.30 --west 15.25 --east 15.30
+# add --version 2.0.0 for the new version
 ```
-- One GeoTIFF per tile and product, in the local UTM zone. Heights are metres above the EGM2008 geoid (EPSG:3855), nodata is NaN.
+- One GeoTIFF per tile and product, in the local UTM zone. Heights are in metres, above the EGM2008 geoid (EPSG:3855) in v1.1, nodata is NaN.
 - The DSM has 5 bands: `dsm`, `dsm_percentile_5`, `dsm_percentile_50`, `dsm_percentile_95`, `dsm_std`. A whole tile is typically ~800 MB (DTM ~170 MB).
-- Not covered: Russia, China, Mongolia, Greenland and Antarctica. Water, snow and ice are masked.
+- Not covered in v1.1: Russia, China, Mongolia, Greenland and Antarctica. Water, snow and ice are masked.
+- v2.0.0 adds 740 tiles, among others in Mongolia and Greenland (mainland China is still missing). As of 2026-12-29 it is in Google's bucket without STAC catalog or documentation, so tiles are found by listing the bucket, the vertical datum is not confirmed and files may still change. Heights differ from v1.1, do not mix the versions.
 - License: CC-BY 4.0, with the attribution "This dataset is produced by Google".
 ## Download Google Map Tiles
 ```python

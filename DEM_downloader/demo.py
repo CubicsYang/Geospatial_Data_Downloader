@@ -44,6 +44,7 @@ def parse_args():
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--dataset", default=None)
     parser.add_argument("--resolution", type=int, default=None, choices=VALID_RESOLUTIONS, help=f"default: {DEFAULT_RESOLUTION}")
+    parser.add_argument("--version", choices=list(GEM15Downloader.VERSIONS), default=None, help="gem15 only: 1.1 (default) or 2.0.0 (not officially released yet)")
     parser.add_argument("--clip", action="store_true", default=None, help="gem15 only: download just the bounding box instead of whole 1x1 degree tiles")
     return parser.parse_args()
 
@@ -51,7 +52,7 @@ def parse_args():
 def resolve_args(args):
     if args.task:
         task_config, default_api_key = load_task_from_config(args.config, args.task)
-        for field in ["source", "south", "north", "west", "east", "output_dir", "dataset", "resolution", "clip"]:
+        for field in ["source", "south", "north", "west", "east", "output_dir", "dataset", "resolution", "version", "clip"]:
             if getattr(args, field) is None and field in task_config:
                 setattr(args, field, task_config[field])
 
@@ -106,7 +107,7 @@ def run_demo(args):
     if args.source == "gem15":
         # --dataset: dsm, dtm (alias dem); both when omitted
         products = args.dataset or GEM15Downloader.PRODUCTS
-        downloader = GEM15Downloader(output_dir=args.output_dir)
+        downloader = GEM15Downloader(output_dir=args.output_dir, version=args.version or "1.1")
         downloader.download_gem15(args.south, args.north, args.west, args.east, products=products, clip=bool(args.clip))
         return True
 

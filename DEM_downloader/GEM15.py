@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import math
 import os
 import time
@@ -15,18 +17,28 @@ from urllib3.util.retry import Retry
 
 class GEM15Downloader:
     """
-    Download GEM-15 v1.1 (Google, 15 m, near-global) through its static STAC catalog.
+    Download GEM-15 (Google, 15 m, near-global).
+
+    Versions:
+    - '1.1': the documented release, found through its static STAC catalog.
+    - '2.0.0': in the bucket since 2026-12-27, but without STAC catalog or documentation as of 2026-12-29.
+      Tiles are found by listing the bucket instead, and files may still change.
 
     Products:
     - 'dsm': surface model, 5 bands (dsm, dsm_percentile_5, dsm_percentile_50, dsm_percentile_95, dsm_std)
     - 'dtm': bare-earth terrain model, 1 band. 'dem' is accepted as an alias.
 
-    Tiles are 1x1 degree cells in their local UTM zone, float32 metres above the EGM2008 geoid, nodata = NaN.
+    Tiles are 1x1 degree cells in their local UTM zone, float32 metres, nodata = NaN.
+    Heights are above the EGM2008 geoid in v1.1, the datum of v2.0.0 is not documented.
     A whole DSM tile is typically ~800 MB, so use clip=True for small areas.
     """
 
-    COLLECTION_URL = 'https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/stac/gem-15/collection.json'
+    BUCKET_URL = 'https://storage.googleapis.com/climate-and-sustainability/'
+    LIST_URL = 'https://storage.googleapis.com/storage/v1/b/climate-and-sustainability/o'
+    VERSIONS = {'1.1': 'gem-15_v1.1.0', '2.0.0': 'gem-15_v2.0.0'}
     PRODUCTS = ('dsm', 'dtm')
+    # Band order of the files, for versions without STAC metadata
+    BANDS = {'dsm': ('dsm', 'dsm_percentile_5', 'dsm_percentile_50', 'dsm_percentile_95', 'dsm_std'), 'dtm': ('dtm',)}
     MAX_ATTEMPTS = 5
     # Let GDAL retry remote reads, and skip probing for sidecar files
     GDAL_OPTIONS = {
@@ -37,7 +49,11 @@ class GEM15Downloader:
         'GDAL_NUM_THREADS': 'ALL_CPUS',
     }
 
-    def __init__(self, output_dir=r'output'):
+    def __init__(self, output_dir=r'output', version='1.1'):
+        if version not in self.VERSIONS:
+            raise ValueError(f"Invalid GEM-15 version {version!r}, choose from {list(self.VERSIONS)}")
+        self.version = version
+        self.root = self.VERSIONS[version]
         self.output_dir = output_dir
         self.session = requests.Session()
         retry = Retry(total=5, backoff_factor=1, status_forcelist=[429, 500, 502, 503, 504])
@@ -49,18 +65,50 @@ class GEM15Downloader:
         if not (-90 <= south < north <= 90 and -180 <= west < east <= 180):
             raise ValueError(f"Invalid bounding box: south={south}, north={north}, west={west}, east={east}")
 
-        # Catalog titles encode the south-west corner of each 10 degree group and 1 degree cell,
-        # so only the matching branches of the catalog have to be requested.
+        # Names encode the south-west corner of each 10 degree group and 1 degree cell,
+        # so only the matching branches of the catalog (or bucket) have to be requested.
         cells, groups = set(), set()
         for lat in range(math.floor(south), math.ceil(north)):
             for lon in range(math.floor(west), math.ceil(east)):
                 cells.add(f"w{self._signed(lon)}s{self._signed(lat)}")
                 groups.add(f"{self._signed(lat // 10 * 10, 'p')}_{self._signed(lon // 10 * 10, 'p')}")
 
+        if self.version == '2.0.0':
+            return [item for group in sorted(groups) for item in self._list_items(group, cells)]
+
         items = []
-        for group_url in self._links(self.COLLECTION_URL, 'child', groups):
+        collection_url = f"{self.BUCKET_URL}{self.root}/stac/gem-15/collection.json"
+        for group_url in self._links(collection_url, 'child', groups):
             for item_url in self._links(group_url, 'item', cells):
                 items.append(self._get_json(item_url))
+        return items
+
+    def _list_items(self, group, cells):
+        """Build STAC-like items for the given cells of a 10 degree group from the bucket listing."""
+        assets, page_token = {}, None
+        while True:
+            page = self._get_json(self.LIST_URL, params={
+                'prefix': f"{self.root}/{group}/", 'pageToken': page_token,
+                'fields': 'nextPageToken,items(name,size,md5Hash)'})
+            for entry in page.get('items', []):
+                # <root>/<group>/<cell>/<product>/zall/mosaic.tif
+                parts = entry['name'].split('/')
+                if parts[-1] == 'mosaic.tif' and parts[2] in cells:
+                    assets.setdefault(parts[2], {})[parts[3]] = {
+                        'href': self.BUCKET_URL + entry['name'],
+                        'file:size': int(entry['size']),
+                        'md5': entry.get('md5Hash'),
+                        'raster:bands': [{'name': name} for name in self.BANDS[parts[3]]],
+                    }
+            page_token = page.get('nextPageToken')
+            if not page_token:
+                break
+
+        items = []
+        for cell, cell_assets in assets.items():
+            west, south = (int(value.replace('m', '-')) for value in cell[1:].split('s'))
+            items.append({'bbox': [west, south, west + 1, south + 1],
+                          'properties': {'gem:cell_id': cell}, 'assets': cell_assets})
         return items
 
     def download_gem15(self, south, north, west, east, products=PRODUCTS, clip=False):
@@ -75,18 +123,18 @@ class GEM15Downloader:
         products = self._normalize_products(products)
         items = self.search(south, north, west, east)
         if not items:
-            print("No GEM-15 tiles in this area (not covered: Russia, China, Mongolia, Greenland, Antarctica, open ocean)")
+            print(f"No GEM-15 v{self.version} tiles in this area (mainland China, Russia and Antarctica, among others, are not covered)")
             return []
 
         assets = [(item, product) for item in items for product in products]
         if not clip:
             total_size = sum(item['assets'][product]['file:size'] for item, product in assets)
-            print(f"Found {len(items)} GEM-15 tiles, {len(assets)} files, {total_size / 1e9:.2f} GB")
+            print(f"Found {len(items)} GEM-15 v{self.version} tiles, {len(assets)} files, {total_size / 1e9:.2f} GB")
 
         paths, failed = [], []
         for item, product in assets:
             asset = item['assets'][product]
-            name = f"GEM15_v1.1_{item['properties']['gem:cell_id']}_{product}"
+            name = f"GEM15_v{self.version}_{item['properties']['gem:cell_id']}_{product}"
             cell_west, cell_south, cell_east, cell_north = item['bbox']
             bounds = (max(west, cell_west), max(south, cell_south), min(east, cell_east), min(north, cell_north))
             try:
@@ -102,7 +150,7 @@ class GEM15Downloader:
                 failed.append(name)
 
         if failed:
-            raise RuntimeError(f"{len(failed)} of {len(assets)} GEM-15 files failed, rerun to resume: {', '.join(failed)}")
+            raise RuntimeError(f"{len(failed)} of {len(assets)} GEM-15 files failed, rerun to retry: {', '.join(failed)}")
         return paths
 
     def _download_asset(self, asset, output_path):
@@ -126,7 +174,11 @@ class GEM15Downloader:
                 except requests.RequestException as e:
                     error = e
             received = self._file_size(part_path)
-            if received == size:
+            if received == size and not self._checksum_ok(part_path, asset.get('md5')):
+                # e.g. the remote file was replaced between two partial downloads
+                os.remove(part_path)
+                error = 'checksum mismatch'
+            elif received == size:
                 os.replace(part_path, output_path)
                 print(f"Downloaded file to {output_path}")
                 return
@@ -181,8 +233,8 @@ class GEM15Downloader:
         os.replace(part_path, output_path)
         print(f"Downloaded clipped file to {output_path}")
 
-    def _get_json(self, url):
-        response = self.session.get(url, timeout=(10, 60))
+    def _get_json(self, url, params=None):
+        response = self.session.get(url, params=params, timeout=(10, 60))
         response.raise_for_status()
         return response.json()
 
@@ -190,6 +242,17 @@ class GEM15Downloader:
         """Absolute URLs of the links of a STAC document with the given rel and one of the titles."""
         return [urljoin(url, link['href']) for link in self._get_json(url)['links']
                 if link['rel'] == rel and link.get('title') in titles]
+
+    @staticmethod
+    def _checksum_ok(path, expected):
+        """Compare with the base64 MD5 of the bucket listing, STAC items have no checksum."""
+        if expected is None:
+            return True
+        md5 = hashlib.md5()
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b''):
+                md5.update(chunk)
+        return base64.b64encode(md5.digest()).decode() == expected
 
     @staticmethod
     def _file_size(path):

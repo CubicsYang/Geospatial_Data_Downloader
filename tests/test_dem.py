@@ -1,4 +1,6 @@
 """Offline tests, no network needed. Run from the project root: python -m unittest discover tests"""
+import base64
+import hashlib
 import json
 import os
 import sys
@@ -13,6 +15,7 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, 'DEM_downloader')]
 import demo
 from Copernicus import CopernicusDEMDownloader
 from FABDEM import FABDEMDownloader
+from GEM15 import GEM15Downloader
 from Opentopography import OpenTopographyDownloader
 from Utils.download_util import DownloadError
 
@@ -136,6 +139,70 @@ class GEM15DemoTest(unittest.TestCase):
         call = downloader.return_value.download_gem15.call_args
         self.assertEqual(call.args, (-4.2, -3.5, 15.7, 16.3))
         self.assertTrue(call.kwargs['clip'])
+        self.assertEqual(downloader.call_args.kwargs['version'], '1.1')
+
+    def test_version_option(self):
+        with mock.patch('sys.argv', ['demo.py', '--task', 'kinshasa_gem15', '--version', '2.0.0']):
+            args = demo.resolve_args(demo.parse_args())
+        with mock.patch.object(demo, 'GEM15Downloader') as downloader:
+            demo.run_demo(args)
+        self.assertEqual(downloader.call_args.kwargs['version'], '2.0.0')
+
+
+class GEM15Version2Test(unittest.TestCase):
+    """v2.0.0 has no STAC catalog, tiles are found by listing the bucket"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.downloader = GEM15Downloader(output_dir=self.tmp, version='2.0.0')
+
+    @staticmethod
+    def entry(cell, name):
+        return {'name': f'gem-15_v2.0.0/m10_m10/{cell}/{name}', 'size': '3', 'md5Hash': 'abc'}
+
+    def test_search_reads_all_pages_and_keeps_matching_cells(self):
+        first = [self.entry(cell, f'{product}/zall/{name}') for cell in ('wm2sm5', 'wm3sm5')
+                 for product in ('dsm', 'dtm') for name in ('manifest.json', 'mosaic.tif')]
+        second = [self.entry('wm1sm5', 'manifest_gem-15.json')] + [
+            self.entry('wm1sm5', f'{product}/zall/mosaic.tif') for product in ('dsm', 'dtm')]
+        pages = {None: {'items': first, 'nextPageToken': 'next'}, 'next': {'items': second}}
+        with mock.patch.object(self.downloader, '_get_json', lambda url, params: pages[params['pageToken']]):
+            items = self.downloader.search(-4.5, -4.2, -1.5, -0.5)
+        self.assertEqual([(item['properties']['gem:cell_id'], item['bbox']) for item in items],
+                         [('wm2sm5', [-2, -5, -1, -4]), ('wm1sm5', [-1, -5, 0, -4])])
+        dsm = items[0]['assets']['dsm']
+        self.assertEqual(dsm['href'], 'https://storage.googleapis.com/climate-and-sustainability/'
+                                      'gem-15_v2.0.0/m10_m10/wm2sm5/dsm/zall/mosaic.tif')
+        self.assertEqual((dsm['file:size'], len(dsm['raster:bands'])), (3, 5))
+
+    def test_area_without_tiles(self):
+        with mock.patch.object(self.downloader, '_get_json', return_value={}):
+            self.assertEqual(self.downloader.download_gem15(39.8, 40, 116.3, 116.5), [])
+
+    def test_partial_file_of_another_release_is_discarded(self):
+        content = b'new content'
+        asset = {'href': 'url', 'file:size': len(content),
+                 'md5': base64.b64encode(hashlib.md5(content).digest()).decode()}
+        path = os.path.join(self.tmp, 'tile.tif')
+        with open(path + '.part', 'wb') as f:
+            f.write(b'old')
+
+        def fetch(url, part_path, done, size):
+            with open(part_path, 'ab' if done else 'wb') as f:
+                f.write(content[done:])
+
+        with mock.patch.object(self.downloader, '_fetch', side_effect=fetch) as fetch, mock.patch('GEM15.time.sleep'):
+            self.downloader._download_asset(asset, path)
+        self.assertEqual([call.args[2] for call in fetch.call_args_list], [3, 0])
+        with open(path, 'rb') as f:
+            self.assertEqual(f.read(), content)
+        self.assertEqual(os.listdir(self.tmp), ['tile.tif'])
+
+    def test_unknown_version(self):
+        with self.assertRaises(ValueError):
+            GEM15Downloader(output_dir=self.tmp, version='3')
 
 
 class TaskConfigTest(unittest.TestCase):
