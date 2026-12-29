@@ -1,5 +1,6 @@
 /output
 **/__pycache__/
+*.pyc
 **/cache/
 .vscode/
 **/DS_Store
@@ -9,4 +10,4 @@
 /dist/
 *.egg-info/
 # may hold cookies and user names
-/config.json
+config.json

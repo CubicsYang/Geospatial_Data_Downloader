@@ -2,6 +2,7 @@
 `geodl`, a Python package and command line tool to download geospatial data from the internet. It covers the following sources:
 - DEM
   - [COPERNICUS DEM](https://panda.copernicus.eu/panda)
+  - [FABDEM v1.2](https://data.bris.ac.uk/data/dataset/s5hqmjcdj8yo2ibzi9b4ew3sn) (bare earth, 30 m)
   - [DCM](https://download.geoservice.dlr.de/TDM30_DCM/)
   - [SRTM](https://earthexplorer.usgs.gov/)
   - [AW3D30](https://www.eorc.jaxa.jp/ALOS/en/aw3d30/index.htm)
@@ -15,6 +16,10 @@
   - [GLC_FCS30](https://data.casearth.cn/en/sdo/detail/64d0950d08415d6cdb033018)
 - Satellite Imagery
   - [Google Map Tiles](https://www.google.com/maps)
+- Street View
+  - [Google Street View](https://www.google.com/streetview/)
+- Road Network
+  - [OpenStreetMap](https://www.openstreetmap.org/)
 # Installation
 Python 3.9 or newer. In the folder of this project:
 ```bash
@@ -45,6 +50,10 @@ geodl run kinshasa_copernicus --config DEM_downloader/task_config.json
 import geodl
 
 paths = geodl.download('opentopo-global', (14.35, 50, 14.6, 50.1), output_dir='output', dataset='SRTMGL1')
+# zip files of the 10x10 degree blocks that touch the box, ~2 GB each
+paths = geodl.download('fabdem', (14.35, 50, 14.6, 50.1), output_dir='output')
+# satellite tiles, merged into one GeoTIFF in EPSG:3857
+paths = geodl.download('google-tiles', (14.35, 50, 14.6, 50.1), output_dir='output', zoom=12)
 ```
 A `geodl.DownloadError` is raised if any file failed.
 
@@ -84,4 +93,6 @@ python -m unittest discover tests
 Thanks for the following sources for providing the data:
 - [OpenTopography](https://opentopography.org/)
 - [GEM-15](https://eartharxiv.org/repository/view/16034/) (This dataset is produced by Google)
-- [Google Map](https://www.google.com/maps)
+- [FABDEM](https://data.bris.ac.uk/data/dataset/s5hqmjcdj8yo2ibzi9b4ew3sn) (University of Bristol)
+- [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors
+- [Google Map](https://www.google.com/maps) and Street View
